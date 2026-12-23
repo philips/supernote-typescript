@@ -241,6 +241,22 @@ describe("pdf", () => {
     expect(pdfBytes.byteLength).toBeGreaterThan(0)
   })
 
+  test("vectorInk PDF outlines each filled contour like the SVG does: fill and stroke, round joins", { timeout: 30000 }, async () => {
+    const sn = new SupernoteX(await readFileToUint8Array("ink-a5x-2.14.28-old-pen-width.note"))
+    const [svg] = await toSvg(sn, { vectorInk: true, includeText: false })
+    const outlined = [...svg.matchAll(/<path d="[^"]+" fill="rgb[^"]+" stroke="[^"]+" stroke-width="([\d.]+)" stroke-linejoin="round"\/>/g)]
+    expect(outlined.length).toBeGreaterThan(100)
+
+    const content = getPageContentString(await PDFDocument.load(await toPdf(sn, { vectorInk: true })), 0)
+    // `B` is fill-and-stroke: one per outlined contour, at the SVG's width.
+    expect(content.match(/^B$/gm)?.length).toBe(outlined.length)
+    expect(new Set(content.match(/^[\d.]+ w$/gm))).toEqual(new Set([`${outlined[0][1]} w`]))
+    // Lowercase `j` is the line *join* operator and 1 is round (ISO 32000-1
+    // table 57; uppercase `J` is the cap). It has to come before the paths.
+    expect(content).toMatch(/^1 j$/m)
+    expect(content.search(/^1 j$/m)).toBeLessThan(content.search(/^B$/m))
+  })
+
   test("handles a note from a non-Manta device (pageWidth 1404, e.g. A5X) without throwing", { timeout: 30000 }, async () => {
     const sn = new SupernoteX(await readFileToUint8Array("ink-a5x-2.14.28-old-pen-width.note"))
     expect(sn.pageWidth).toBe(1404)

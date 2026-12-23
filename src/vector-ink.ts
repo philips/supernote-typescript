@@ -41,9 +41,13 @@ import { parseStrokes, IStroke, IStrokePoint } from './strokes.js';
  * `'path'`'s `tier` is `'marker'` exactly when the stroke's own real `pen`
  * field says `'marker'` -- it records the *tool*, not a fixed layer. Whether
  * a given marker stroke ends up beneath the page's other ink is decided per
- * stroke from what it actually crosses; see `isHighlighterPass`. */
+ * stroke from what it actually crosses; see `isHighlighterPass`.
+ *
+ * `'path'`'s `outline` is the width of a same-color line drawn around the
+ * stroke's filled contour -- see `CONTOUR_OUTLINE_WIDTH`. Absent or `0` for
+ * none. */
 export type StrokeStyle =
-	| { shape: 'path'; color: string; width: number; tier: 'marker' | 'pen' }
+	| { shape: 'path'; color: string; width: number; tier: 'marker' | 'pen'; outline?: number }
 	| { shape: 'rect'; color: string; fill: 'solid' | 'hatch' }
 	| { shape: 'skip' };
 
@@ -151,7 +155,7 @@ export function isHighlighterPass(index: number, boundsList: (StrokeBounds | nul
 /** A backend-independent drawing primitive for one piece of vector ink. */
 export type VectorInkPrimitive =
 	| { kind: 'rect'; x: number; y: number; width: number; height: number; color: string; fill: 'solid' | 'hatch' }
-	| { kind: 'filledPath'; rings: IStrokePoint[][]; color: string }
+	| { kind: 'filledPath'; rings: IStrokePoint[][]; color: string; outline?: number }
 	| { kind: 'strokedPath'; points: IStrokePoint[]; color: string; width: number };
 
 /** Builds the ordered list of vector-ink primitives for a page. Strokes are
@@ -200,7 +204,7 @@ export function buildVectorInkPrimitives(strokes: IStroke[], styles: StrokeStyle
 		const rings = stroke.contour?.filter((ring) => ring.length >= MIN_CONTOUR_RING_POINTS) ?? [];
 		let primitive: VectorInkPrimitive | null = null;
 		if (rings.length > 0) {
-			primitive = { kind: 'filledPath', rings, color: style.color };
+			primitive = { kind: 'filledPath', rings, color: style.color, outline: style.outline };
 		} else if (stroke.points.length > 0) {
 			primitive = { kind: 'strokedPath', points: stroke.points, color: style.color, width: style.width };
 		}
@@ -611,6 +615,23 @@ export function strokeRenderWidth(stroke: IStroke): number {
 	return measuredWidth > 0 ? measuredWidth : nominalWidth;
 }
 
+/** Width, in page pixels, of the line drawn around a filled contour so it
+ * covers what Supernote's own vector export covers.
+ *
+ * The export does not fill `point_contour` as stored: on its way to Bezier
+ * curves it moves every outline point outward by a fraction of a pixel. The
+ * shift is a distance, not a scale -- on the pages the device exports one
+ * path per stroke, `(exported area - contour area) / perimeter` has a median
+ * of 0.36-0.42px for the older ink pen, the calligraphy pen and the marker
+ * alike -- which is why thin handwriting came out 15% under the export and
+ * a 38px marker band only 2%. Stroking the outline at twice that distance,
+ * with round joins, grows the fill by the same amount.
+ *
+ * Not for the needle-point pen or a star mark: the export strokes those
+ * along their centerline at the configured width, which their contour
+ * already matches to 1%. */
+export const CONTOUR_OUTLINE_WIDTH = 0.75;
+
 /**
  * Derives a `StrokeStyle` for one decoded stroke. See `StrokeStyle`'s doc
  * comment for details.
@@ -650,6 +671,7 @@ export function deriveStrokeStyle(
 		color: stroke.color,
 		width: strokeRenderWidth(stroke),
 		tier: stroke.pen === 'marker' ? 'marker' : 'pen',
+		outline: stroke.pen === 'needlePoint' || stroke.isStarMark ? 0 : CONTOUR_OUTLINE_WIDTH,
 	};
 }
 
@@ -794,7 +816,9 @@ export function prepareVectorInkPages(
 		}
 
 		const scaledStyles = finalStyles.map((style): StrokeStyle =>
-			style.shape === 'path' ? { ...style, width: style.width * upscale } : style,
+			style.shape === 'path'
+				? { ...style, width: style.width * upscale, outline: (style.outline ?? 0) * upscale }
+				: style,
 		);
 		result.push({ pageNumber, useVectorInk: true, strokes: strokesPerPage[i], styles: scaledStyles });
 	});

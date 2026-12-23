@@ -1,5 +1,10 @@
 # Supernote `.note` vector ink format: what we know and don't
 
+> **Investigation log.** The layouts are restated as specifications in
+> [`specs/`](../specs/README.md), which also lists where a later reading of
+> Ratta's engine corrected this document. Where the two disagree, `specs/`
+> is the later reading.
+
 Reference doc, not an implementation plan. Covers the undocumented binary
 formats relevant to `vectorInk` (`src/svg.ts`, `src/strokes.ts`): `TOTALPATH`
 (per-page pen stroke data, **fully decoded**), the `.note` footer's

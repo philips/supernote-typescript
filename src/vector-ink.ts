@@ -1,6 +1,6 @@
 import { IColorPalette, RattaRLEDecoder } from './conversion.js';
 import { ISupernote, IPage, ILayerNames } from './format.js';
-import { parseStrokes, IStroke, IStrokePoint } from './strokes.js';
+import { parseStrokes, IStroke, IStrokePoint, LEGACY_GREY_IDS } from './strokes.js';
 
 /** How to render one decoded stroke -- see `deriveStrokeStyle`. For a
  * `'path'`, `color`/`width`/`tier` come directly from the stroke's own real
@@ -21,10 +21,10 @@ import { parseStrokes, IStroke, IStrokePoint } from './strokes.js';
  * differently-colored heading backgrounds on one page: every one of their
  * 2-point records reads the same, uninformative `color` regardless of the
  * background's real, visibly different color). For a Heading's rect (the
- * common case), the real color lives losslessly in the `.note` footer's own
- * `TITLE_*` metadata instead -- see `findMatchingTitleStyle` -- so
- * `deriveStrokeStyle` looks that up first. Only a rect with no
- * matching `TITLE_*` entry (badges/highlight boxes, which aren't Headings)
+ * common case), the real color is the record's own `trailType`, the same
+ * style code the `.note` footer's `TITLE_*` metadata holds -- see
+ * `titleStyleOf` -- so `deriveStrokeStyle` looks that up first. Only a rect
+ * with neither (badges/highlight boxes, which aren't Headings)
  * falls back to sampling the page's own rendered ink for color/fill, the way
  * every stroke's style used to be sampled before real per-stroke metadata
  * was found: what fraction of the rectangle's own bounding box is already
@@ -491,13 +491,14 @@ export interface TitleStyle {
 
 /** Decodes an `ITitle.TITLESTYLE` value (7 decimal digits, `1BBBFFF`) into a
  * `TitleStyle` -- `BBB` is the background's grey level, `FFF` the displayed
- * label text's grey level. */
+ * label text's grey level. Both are pen colors, so an older file writes the
+ * grey ids there (`1048254`), which the device rewrites to `1157254`. */
 export function parseTitleStyle(titleStyle: string): TitleStyle {
 	const backgroundDigits = titleStyle.slice(1, 4);
 	const textDigits = titleStyle.slice(4, 7);
 	const isHatch = backgroundDigits === '000' && textDigits === '000';
-	const backgroundGrey = Number(backgroundDigits);
-	const textGrey = Number(textDigits);
+	const backgroundGrey = LEGACY_GREY_IDS[Number(backgroundDigits)] ?? Number(backgroundDigits);
+	const textGrey = LEGACY_GREY_IDS[Number(textDigits)] ?? Number(textDigits);
 	return {
 		fill: isHatch ? 'hatch' : 'solid',
 		backgroundColor: `rgb(${backgroundGrey},${backgroundGrey},${backgroundGrey})`,
@@ -550,6 +551,16 @@ export function findMatchingTitleStyle(titleIndex: TitleRectEntry[], p0: IStroke
 			Math.abs(candidate.height - height) <= TITLE_RECT_MATCH_TOLERANCE_PX,
 	);
 	return entry?.style;
+}
+
+/** A Heading rect's style: from the record itself (`IStroke.trailType`,
+ * which holds `TITLESTYLE` on every Heading in the fixtures), else from the
+ * footer entry whose rect matches its corners. */
+function titleStyleOf(stroke: IStroke, titleIndex: TitleRectEntry[]): TitleStyle | undefined {
+	const trailType = stroke.trailType ?? 0;
+	// The engine's own range for a title (`is_titletrail`).
+	if (trailType >= 1_000_000 && trailType <= 1_255_255) return parseTitleStyle(String(trailType));
+	return findMatchingTitleStyle(titleIndex, stroke.points[0], stroke.points[1]);
 }
 
 export function sampleRect(
@@ -632,7 +643,7 @@ export function deriveStrokeStyle(
 
 	if (stroke.isFilledRect && stroke.points.length >= 2) {
 		const [p0, p1] = stroke.points;
-		const titleStyle = findMatchingTitleStyle(titleIndex, p0, p1);
+		const titleStyle = titleStyleOf(stroke, titleIndex);
 		if (titleStyle) return { shape: 'rect', color: titleStyle.backgroundColor, fill: titleStyle.fill };
 
 		if (!mask) return { shape: 'skip' };
@@ -678,7 +689,7 @@ export function applyHeadingContrastOverrides(
 			const [p0, p1] = stroke.points;
 			return {
 				bounds: rectBounds(p0, p1, pageWidth, pageHeight),
-				textColor: findMatchingTitleStyle(titleIndex, p0, p1)?.textColor,
+				textColor: titleStyleOf(stroke, titleIndex)?.textColor,
 			};
 		})
 		.filter((info) => info !== null);

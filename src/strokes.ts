@@ -93,6 +93,14 @@ export interface IStroke {
 	 * turned each of `line-n5-20260016-ruler-tool.note`'s lines into either a filled box
 	 * or nothing at all. */
 	isFilledRect?: boolean;
+	/** Ratta's `m_trailType`, present only when it is non-zero: what a record
+	 * the engine generated stands for. On a Heading's rect (`isFilledRect`)
+	 * it is the Heading's style, the very number the footer stores as
+	 * `TITLESTYLE` (1,000,000 to 1,255,255 -- see `parseTitleStyle` in
+	 * `vector-ink.ts`), so the rect says how it is filled without the footer.
+	 * The engine's other ranges are text boxes (5,000,000 up) and links
+	 * (20,000,000 up), whose records `parseStrokes` does not return. */
+	trailType?: number;
 	/** True for the Stars feature's star mark, read from the record's own
 	 * `stroke_kind` (`"fiveStarsSignal"`) -- see `STAR_MARK_STROKE_KIND`,
 	 * which is also why such a stroke's `pen` is `'unknown'`. Ordinary ink
@@ -207,7 +215,7 @@ const PEN_IDS: Record<number, StrokePen> = {
  * stores: the real palette is 0/157/158/201/202/254, plus 255 for the
  * eraser. A color device could in principle put a literal 48 here, which is
  * the one thing that would need the version gate. */
-const LEGACY_GREY_IDS: Record<number, number> = {
+export const LEGACY_GREY_IDS: Record<number, number> = {
 	48: 157,
 	49: 158,
 	80: 201,
@@ -423,8 +431,10 @@ interface RawStroke {
 	/** See `IStroke.trailStatus`. */
 	trailStatus: number;
 	/** Already in page-pixel space -- unlike `points`, these need no
-	 * transform (see `readContour`). Only populated when asked for. */
+	 * transform (see `readTail`). Only populated when asked for. */
 	contour?: IStrokePoint[][];
+	/** See `IStroke.trailType`. */
+	trailType?: number;
 }
 
 /** Decodes a fixed-size, NUL-padded C string field (`stroke_kind`/`doc_kind`
@@ -436,44 +446,68 @@ function readFixedCString(view: DataView, pos: number, size: number): string {
 	return new TextDecoder('utf8').decode(nul === -1 ? bytes : bytes.subarray(0, nul));
 }
 
-/** Reads the `point_contour` rings that follow a stroke's `epa_grays`
- * array, starting at `pos` (the first byte after it) -- see
+/** Reads what a renderer needs from the part of a record that follows its
+ * `epa_grays` array, starting at `pos` (the first byte after it): the
+ * `point_contour` rings, built only when `includeContours` asks, and
+ * `m_trailType` (see `IStroke.trailType`), which sits behind them. For the
+ * rings see
  * `IStroke.contour` for what they are and `SECTION_1_SIZE` for how the two
  * fixed sections in between were sized. Returns `undefined` rather than
  * throwing if anything doesn't line up (a truncated record, or a firmware
  * whose section sizes differ), so an unrecognized layout costs the caller
- * only the contour, never the stroke.
+ * only these two, never the stroke.
  *
  * Unlike `points`, contour coordinates are stored as float32 pairs already
  * in final page-pixel space -- no `screenHeight` scaling and no x mirroring
  * (confirmed by matching them against transformed stroke extents on both a
  * portrait and a landscape fixture). */
-function readContour(view: DataView, byteLength: number, pos: number, strokeEnd: number): IStrokePoint[][] | undefined {
+function readTail(
+	view: DataView,
+	byteLength: number,
+	pos: number,
+	strokeEnd: number,
+	includeContours: boolean,
+): { contour?: IStrokePoint[][]; trailType?: number } {
 	let p = pos + SECTION_1_SIZE;
-	if (p + 4 > strokeEnd) return undefined;
+	if (p + 4 > strokeEnd) return {};
 	const controlNumCount = view.getUint32(p, true);
 	p += 4 + controlNumCount * 4 + SECTION_2_SIZE;
-	if (p + 4 > strokeEnd) return undefined;
+	if (p + 4 > strokeEnd) return {};
 
 	const ringCount = view.getUint32(p, true);
 	p += 4;
-	if (ringCount > MAX_CONTOUR_RINGS) return undefined;
+	if (ringCount > MAX_CONTOUR_RINGS) return {};
 
 	const rings: IStrokePoint[][] = [];
 	for (let i = 0; i < ringCount; i++) {
-		if (p + 4 > strokeEnd) return undefined;
+		if (p + 4 > strokeEnd) return {};
 		const pointCount = view.getUint32(p, true);
 		p += 4;
-		if (p + pointCount * 8 > strokeEnd || p + pointCount * 8 > byteLength) return undefined;
-		const ring: IStrokePoint[] = new Array(pointCount);
-		for (let j = 0; j < pointCount; j++) {
-			const offset = p + j * 8;
-			ring[j] = { x: view.getFloat32(offset, true), y: view.getFloat32(offset + 4, true) };
+		if (p + pointCount * 8 > strokeEnd || p + pointCount * 8 > byteLength) return {};
+		if (includeContours) {
+			const ring: IStrokePoint[] = new Array(pointCount);
+			for (let j = 0; j < pointCount; j++) {
+				const offset = p + j * 8;
+				ring[j] = { x: view.getFloat32(offset, true), y: view.getFloat32(offset + 4, true) };
+			}
+			rings.push(ring);
 		}
-		rings.push(ring);
 		p += pointCount * 8;
 	}
-	return rings;
+	const contour = includeContours ? rings : undefined;
+
+	// Between the rings and m_trailType: m_hierarchy (16 bytes per ring), 17
+	// fixed bytes (m_trailFather to m_rotateAngle), m_eraseLineTrailNum (i32s)
+	// and m_redrawWidth/m_redrawHeight. Every record has all of them, even the
+	// oldest fixture's, whose records end right after m_trailType.
+	for (const [elementSize, fixedSize] of [
+		[16, 17],
+		[4, 8],
+	]) {
+		if (p + 4 > strokeEnd) return { contour };
+		p += 4 + view.getUint32(p, true) * elementSize + fixedSize;
+	}
+	return { contour, trailType: p + 4 <= strokeEnd ? view.getInt32(p, true) : undefined };
 }
 
 /** Sanity cap on `point_contour`'s ring count, so a misaligned read on an
@@ -542,9 +576,9 @@ function tryParseStroke(
 	// nothing needs to decode, since m_trailStatus states per stroke what
 	// each of those operations did to it.
 	const trailStatus = p + 4 <= strokeEnd ? view.getInt32(p, true) : 0;
-	const contour = includeContours ? readContour(view, byteLength, p, strokeEnd) : undefined;
+	const tail = readTail(view, byteLength, p, strokeEnd, includeContours);
 
-	return { pen, color, thickness, strokeKind, screenHeight, recordClass, points, trailStatus, contour };
+	return { pen, color, thickness, strokeKind, screenHeight, recordClass, points, trailStatus, ...tail };
 }
 
 /**
@@ -700,6 +734,7 @@ export function parseStrokes(
 				...(isEraser ? { isEraser: true } : {}),
 				...(raw.trailStatus !== 0 ? { trailStatus: raw.trailStatus } : {}),
 				...(raw.strokeKind === FILLED_RECT_STROKE_KIND ? { isFilledRect: true } : {}),
+				...(raw.trailType ? { trailType: raw.trailType } : {}),
 				...(isStarMark ? { isStarMark: true } : {}),
 				...(raw.contour ? { contour: raw.contour } : {}),
 			});

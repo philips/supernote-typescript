@@ -2,6 +2,7 @@ import * as fs from "fs-extra"
 import * as zlib from "zlib"
 import { describe, test, expect } from 'vitest'
 import { parseStrokes } from "../src/strokes"
+import { deriveStrokeStyle, parseTitleStyle } from "../src/vector-ink"
 import { SupernoteX } from "../src/parsing"
 import { RattaRLEDecoder } from "../src/conversion"
 
@@ -1079,3 +1080,39 @@ describe("partial erase and Real-Time Recognition", () => {
     expect(withSplits.filter((f) => f.rtr !== "0").map((f) => f.file)).toEqual([RTR_NOTE_WITH_SPLIT_STROKES])
   })
 })
+
+describe("trailType (m_trailType)", () => {
+  test("a Heading rect carries its footer TITLESTYLE, and is styled from it with no footer and no raster", async () => {
+    for (const [file, page] of [["heading-n5-20260016-backgrounds-marker.note", 2], ["test-a5x-20220011-old-pen-ids.note", 2]] as const) {
+      const sn = new SupernoteX(await readFileToUint8Array(file))
+      const rects = parseStrokes(sn.pages[page - 1].totalPathBuffer, sn.pageWidth, sn.pageHeight).filter((stroke) => stroke.isFilledRect)
+      const footer = Object.entries(sn.titles)
+        .filter(([key]) => key.startsWith(String(page).padStart(4, "0")))
+        .flatMap(([, titles]) => titles.map((title) => Number(title.TITLESTYLE)))
+      expect(rects.length).toBeGreaterThan(0)
+      expect(rects.map((rect) => rect.trailType).sort()).toEqual(footer.sort())
+      for (const rect of rects) {
+        const expected = parseTitleStyle(String(rect.trailType))
+        expect(deriveStrokeStyle(rect, null, [], sn.pageWidth, sn.pageHeight)).toEqual({ shape: "rect", color: expected.backgroundColor, fill: expected.fill })
+      }
+    }
+  })
+
+  test("ordinary ink has none", async () => {
+    const sn = new SupernoteX(await readFileToUint8Array("heading-n5-20260016-backgrounds-marker.note"))
+    const ink = parseStrokes(sn.pages[1].totalPathBuffer, sn.pageWidth, sn.pageHeight).filter((stroke) => !stroke.isFilledRect)
+    expect(ink.length).toBeGreaterThan(0)
+    expect(ink.every((stroke) => stroke.trailType === undefined)).toBe(true)
+  })
+})
+
+describe("parseTitleStyle", () => {
+  test("maps the older firmware's grey ids, as the device's convertTitleTrailStyle does", () => {
+    // test-a5x-20220011-old-pen-ids.note p2 stores 1048254; the device's own
+    // export of that page fills at 157, and never at 48.
+    expect(parseTitleStyle("1048254").backgroundColor).toBe("rgb(157,157,157)");
+    expect(parseTitleStyle("1080000").backgroundColor).toBe("rgb(201,201,201)");
+    expect(parseTitleStyle("1157254")).toEqual({ fill: "solid", backgroundColor: "rgb(157,157,157)", textColor: "rgb(254,254,254)" });
+    expect(parseTitleStyle("1000000").fill).toBe("hatch");
+  });
+});

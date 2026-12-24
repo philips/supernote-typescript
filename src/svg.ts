@@ -121,7 +121,10 @@ function renderPrimitiveToSvg(primitive: VectorInkPrimitive): { element: string;
 				ring.map((point, i) => `${i === 0 ? 'M' : 'L'}${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ') + ' Z',
 			)
 			.join(' ');
-		return { element: `<path d="${d}" fill="${primitive.color}"/>` };
+		const outline = primitive.outline
+			? ` stroke="${primitive.color}" stroke-width="${primitive.outline}" stroke-linejoin="round"`
+			: '';
+		return { element: `<path d="${d}" fill="${primitive.color}"${outline}/>` };
 	}
 	const d = primitive.points
 		.map((point, i) => `${i === 0 ? 'M' : 'L'}${point.x.toFixed(2)},${point.y.toFixed(2)}`)

@@ -8,7 +8,7 @@ import { extractPageForms, pdfPageToSvg } from "../scripts/pdf-vector"
 import { RattaRLEDecoder, toImage } from "../src/conversion"
 import { SupernoteX } from "../src/parsing"
 import { buildRasterInkOverlayNote, buildVectorInkBackgroundNote } from "../src/index"
-import { buildRenderNoteForVectorInk, parseDisabledInkRects, prepareVectorInkPages, rasterInkRectsForPage } from "../src/vector-ink"
+import { buildRenderNoteForVectorInk, CONTOUR_OUTLINE_WIDTH, parseDisabledInkRects, prepareVectorInkPages, rasterInkRectsForPage } from "../src/vector-ink"
 import { describe, test, expect } from 'vitest'
 
 function readFileToUint8Array(filePath: string): Promise<Uint8Array> {
@@ -148,7 +148,9 @@ function ringArea(ring: { x: number; y: number }[]): number {
  * A stroke normally renders as the device's own rendered outline, filled
  * (`<path d="..." fill="rgb(...)"/>`); only a record with no usable contour
  * falls back to stroking its sampled centreline (`fill="none"
- * stroke="..." stroke-width="..."`). This reports both the same way, so a
+ * stroke="..." stroke-width="..."`). A filled outline can also carry a thin
+ * stroke around it, which counts towards its width and area. This reports
+ * both the same way, so a
  * test can assert on colour and width without caring which shape it got.
  *
  * `width` for a filled outline is *measured back out of the drawn polygon*
@@ -173,18 +175,21 @@ function svgInkPaths(svg: string): SvgInkPath[] {
   for (const [, d, attrs] of svg.matchAll(/<path d="([^"]+)"([^>]*)\/>/g)) {
     const rings = parseRings(d)
     const strokeColor = /stroke="([^"]+)"/.exec(attrs)?.[1]
-    if (strokeColor) {
-      const width = Number(/stroke-width="([\d.]+)"/.exec(attrs)?.[1] ?? 0)
-      paths.push({ color: strokeColor, width, area: ringLength(rings[0] ?? [], false) * width, rings, d })
+    const strokeWidth = Number(/stroke-width="([\d.]+)"/.exec(attrs)?.[1] ?? 0)
+    const fill = /fill="([^"]+)"/.exec(attrs)?.[1]
+    if (strokeColor && fill === "none") {
+      paths.push({ color: strokeColor, width: strokeWidth, area: ringLength(rings[0] ?? [], false) * strokeWidth, rings, d })
       continue
     }
-    const fill = /fill="([^"]+)"/.exec(attrs)?.[1]
     if (!fill || fill === "none" || fill.startsWith("url(")) continue
     const area = Math.abs(rings.reduce((sum, ring) => sum + ringArea(ring), 0))
     const perimeter = rings.reduce((sum, ring) => sum + ringLength(ring, true), 0)
     const discriminant = perimeter * perimeter - 4 * Math.PI * area
     const width = discriminant >= 0 ? (perimeter - Math.sqrt(discriminant)) / Math.PI : 2 * Math.sqrt(area / Math.PI)
-    paths.push({ color: fill, width, area, rings, d })
+    // A filled outline may carry a thin stroke of its own colour around it
+    // (CONTOUR_OUTLINE_WIDTH): half of it lies outside the polygon, all the
+    // way round, so it widens the shape by its full width.
+    paths.push({ color: fill, width: width + strokeWidth, area: area + (perimeter * strokeWidth) / 2, rings, d })
   }
   return paths
 }
@@ -983,6 +988,38 @@ describe("svg", () => {
       expect(control).toEqual(["rgb(0,0,0)"])
     })
 
+    test("a filled contour is outlined to cover what the device's export covers; the needle-point pen is not (ink-a5x-2.14.28-old-pen-width.pdf)", { timeout: 30000 }, async () => {
+      // The export moves every outline point of a filled contour outward by
+      // about 0.4px (see CONTOUR_OUTLINE_WIDTH), so thin handwriting filled as
+      // stored covers only ~84% of what the device draws.
+      const deviceArea = pdfFilledArea(extractPdfFormXObjectStreams(await fs.readFile("tests/input/ink-a5x-2.14.28-old-pen-width.pdf"))[0])
+      const sn = new SupernoteX(await readFileToUint8Array("ink-a5x-2.14.28-old-pen-width.note"))
+
+      const [svg] = await toSvg(sn, { vectorInk: true })
+      const outlined = [...svg.matchAll(/<path d="[^"]+" fill="(rgb\([^"]+\))" stroke="(rgb\([^"]+\))" stroke-width="([\d.]+)" stroke-linejoin="round"\/>/g)]
+      expect(outlined.length).toBe(146)
+      expect(outlined.every(([, fill, stroke, width]) => fill === stroke && Number(width) === CONTOUR_OUTLINE_WIDTH)).toBe(true)
+
+      const storedArea = svgInkPaths(svg).reduce((sum, path) => sum + Math.abs(path.rings.reduce((ringSum, ring) => ringSum + ringArea(ring), 0)), 0)
+      expect(storedArea / deviceArea).toBeLessThan(0.9)
+      expect(svgInkArea(svg) / deviceArea).toBeGreaterThan(0.97)
+      expect(svgInkArea(svg) / deviceArea).toBeLessThan(1.03)
+
+      // the outline scales with the page
+      const [upscaled] = await toSvg(sn, { vectorInk: true, upscale: 2 })
+      expect(upscaled).toContain(`stroke-width="${CONTOUR_OUTLINE_WIDTH * 2}" stroke-linejoin="round"`)
+
+      // The needle-point pen is exported as a centreline at its configured
+      // width, which its contour already matches: no outline.
+      const needle = new SupernoteX(await readFileToUint8Array("heading-n5-20260016-backgrounds-marker.note"))
+      const needleStrokes = parseStrokes(needle.pages[0].totalPathBuffer, needle.pageWidth, needle.pageHeight)
+      expect(needleStrokes.length).toBeGreaterThan(0)
+      expect(needleStrokes.every((stroke) => stroke.pen === "needlePoint")).toBe(true)
+      const [needleSvg] = await toSvg(needle, { pageNumbers: [1], vectorInk: true })
+      expect(svgInkPaths(needleSvg).length).toBeGreaterThan(0)
+      expect(needleSvg).not.toContain("stroke-linejoin")
+    })
+
     test("a plugin sticker's filled artwork renders solid, not as the scribble that traces it (sticker-n5-20260016-plugin-artwork.note, issue #68)", { timeout: 30000 }, async () => {
       // Supernote's beta plugin support includes a built-in "sticker"
       // plugin. Placing a sticker adds no new container to the format at
@@ -1016,7 +1053,9 @@ describe("svg", () => {
         }, 0),
       )
       expect(silhouetteArea).toBeGreaterThan(1000)
-      expect(drawn.some((path) => Math.abs(path.area - silhouetteArea) / silhouetteArea < 0.01)).toBe(true)
+      // its polygon is drawn as stored (`path.area` also counts the thin outline around it)
+      const polygonArea = (path: SvgInkPath) => Math.abs(path.rings.reduce((sum, ring) => sum + ringArea(ring), 0))
+      expect(drawn.some((path) => Math.abs(polygonArea(path) - silhouetteArea) / silhouetteArea < 0.01)).toBe(true)
 
       // and the artwork comes out solid: the sticker sits in a ~125x160px
       // box, and the ink drawn inside it covers most of that box rather

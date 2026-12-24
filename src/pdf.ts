@@ -14,6 +14,8 @@ import {
 	showText,
 	rgb,
 	LineCapStyle,
+	LineJoinStyle,
+	setLineJoin,
 	Color,
 } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -322,6 +324,9 @@ function drawVectorInkPrimitives(
 	heightPts: number,
 	pointsPerPixel: number,
 ): void {
+	// Round joins, as the SVG backend draws: a contour's outline is stroked a
+	// fraction of a pixel wide, and a miter would spike at every sharp corner.
+	pdfPage.pushOperators(setLineJoin(LineJoinStyle.Round));
 	for (const primitive of primitives) {
 		if (primitive.kind === 'rect') {
 			const color = pdfColor(primitive.color);
@@ -365,6 +370,7 @@ function drawVectorInkPrimitives(
 				y: heightPts,
 				scale: pointsPerPixel,
 				color: pdfColor(primitive.color),
+				...(primitive.outline ? { borderColor: pdfColor(primitive.color), borderWidth: primitive.outline } : {}),
 			});
 		} else {
 			pdfPage.drawSvgPath(d, {

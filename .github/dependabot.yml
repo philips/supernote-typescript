@@ -4,6 +4,22 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The vitest and typescript-eslint packages declare strict or same-minor
+    # peer dependencies on each other, and this repo pins them to exact
+    # versions, so a dependabot PR bumping only one half cannot install:
+    # `npm ci` fails with ERESOLVE (PR #143 for vitest <-> @vitest/coverage-v8,
+    # PR #139 for @typescript-eslint/eslint-plugin <-> @typescript-eslint/parser).
+    # Grouping keeps each pair in one PR. eslint stays ungrouped: its peer
+    # range in @typescript-eslint is wide (^8.57 || ^9 || ^10), and dependabot
+    # already pairs sql.js with @types/sql.js on its own.
+    groups:
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+      typescript-eslint:
+        patterns:
+          - "@typescript-eslint/*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

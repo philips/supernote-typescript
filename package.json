@@ -50,7 +50,7 @@
     "globals": "17.15.1",
     "pdf-parse": "^2.4.5",
     "prettier": "3.9.9",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   },
   "dependencies": {
